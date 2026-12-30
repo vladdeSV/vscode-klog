@@ -15,8 +15,11 @@ import {
   InitializeResult,
   Position,
   TextDocumentChangeEvent,
+  ResponseError,
+  ErrorCodes,
 } from 'vscode-languageserver/node'
 import { getKlogVersion, getKlogVersionState } from './klog'
+import { buildTagRenameEdits, findTagAtPosition, normalizeTagNewName } from './tags'
 
 const connection = createConnection(ProposedFeatures.all)
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument)
@@ -54,6 +57,9 @@ connection.onInitialize((params: InitializeParams) => {
   const result: InitializeResult = {
     capabilities: {
       textDocumentSync: TextDocumentSyncKind.Incremental,
+      renameProvider: {
+        prepareProvider: true,
+      },
     },
   }
 
@@ -101,6 +107,47 @@ documents.onDidSave(async (change) => {
 
 documents.onDidChangeContent(async (change) => {
   await validateDocumentOnEvent(change, 'edit')
+})
+
+connection.onPrepareRename((params) => {
+  const document = documents.get(params.textDocument.uri)
+  if (!document) {
+    return null
+  }
+
+  const tag = findTagAtPosition(document, params.position)
+  if (!tag) {
+    return null
+  }
+
+  return {
+    range: tag.fullNameRange,
+    placeholder: `#${tag.name}`,
+  }
+})
+
+connection.onRenameRequest((params) => {
+  const document = documents.get(params.textDocument.uri)
+  if (!document) {
+    return null
+  }
+
+  const tag = findTagAtPosition(document, params.position)
+  if (!tag) {
+    return null
+  }
+
+  const normalizedNewName = normalizeTagNewName(params.newName)
+  if (!normalizedNewName) {
+    throw new ResponseError(
+      ErrorCodes.InvalidParams,
+      'Invalid klog tag name. Tag names may only contain letters, digits, "_" and "-".',
+    )
+  }
+
+  return {
+    changes: buildTagRenameEdits(documents.all(), tag.name, normalizedNewName),
+  }
 })
 
 async function validateDocumentOnEvent(change: TextDocumentChangeEvent<TextDocument>, type: ValidateOnMode) {
